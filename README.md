@@ -30,24 +30,24 @@ All four ablation models (E1–E4) were trained for 100 epochs on LLVIP (10,823 
 
 ### 1. LLVIP Test Set (3,463 withheld nighttime images)
 
-| Model | Architecture | Sobel Loss | Params | PSNR (dB) | SSIM | Edge F1 | Latency |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **E1** | Standard U-Net | No | 54.41M | **14.3700** | 0.2752 | 0.2337 | **7.18 ms** |
-| **E2** | Standard U-Net | Yes | 54.41M | 13.7866 | 0.2596 | 0.2363 | 8.08 ms |
-| **E3** | Gated U-Net | No | 55.55M | 13.6330 | 0.2757 | 0.2016 | 8.17 ms |
-| **E4 (Proposed)** | **Gated U-Net** | **Yes** | **55.55M** | 14.1556 | **0.2770** | **0.2450** | 8.85 ms |
+| Model | Architecture | Sobel Loss | Params | RGB PSNR | RGB SSIM | Gray PSNR | Gray SSIM | Edge F1 | Latency |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **E1** | Standard U-Net | No | 54.41M | **13.9750** | 0.2319 | **14.3700** | 0.2752 | 0.2337 | 13.34 ms |
+| **E2** | Standard U-Net | Yes | 54.41M | 13.4603 | 0.2196 | 13.7866 | 0.2596 | 0.2363 | **7.02 ms** |
+| **E3** | Gated U-Net | No | 55.55M | 13.2850 | 0.2335 | 13.6330 | 0.2757 | 0.2016 | 8.26 ms |
+| **E4 (Proposed)** | **Gated U-Net** | **Yes** | **55.55M** | 13.6908 | **0.2347** | 14.1556 | **0.2770** | **0.2450** | 8.16 ms |
 
 ### 2. KAIST Zero-Shot Cross-Dataset (1,000 unseen images)
 
-| Model | Architecture | Sobel Loss | PSNR (dB) | SSIM | Latency |
-| :--- | :--- | :---: | :---: | :---: | :---: |
-| **E1** | Standard U-Net | No | 12.8707 | 0.3304 | 7.35 ms |
-| **E2** | Standard U-Net | Yes | 12.7802 | 0.3175 | **6.98 ms** |
-| **E3** | Gated U-Net | No | 12.4469 | **0.3475** | 9.21 ms |
-| **E4 (Proposed)** | **Gated U-Net** | **Yes** | **13.4330** | 0.3460 | 8.72 ms |
+| Model | Architecture | Sobel Loss | RGB PSNR | RGB SSIM | Gray PSNR | Gray SSIM | Latency |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **E1** | Standard U-Net | No | 12.9766 | 0.3294 | 12.8426 | 0.3409 | 7.08 ms |
+| **E2** | Standard U-Net | Yes | 12.8961 | 0.3185 | 12.7353 | 0.3266 | **6.95 ms** |
+| **E3** | Gated U-Net | No | 12.5694 | **0.3470** | 12.4135 | **0.3584** | 8.35 ms |
+| **E4 (Proposed)** | **Gated U-Net** | **Yes** | **13.4954** | 0.3465 | **13.4202** | 0.3571 | 8.28 ms |
 
-* **Highest Structural & Boundary Fidelity:** E4 achieves the best SSIM (`0.2770`) and Edge F1 (`0.2450`, `+21.5%` over E3 and `+4.86%` over E1) on LLVIP, with only **+2.10%** parameter overhead.
-* **Strong Zero-Shot Generalization:** On unseen KAIST sensors, E4 delivers the highest PSNR (`13.4330 dB`, `+4.37%` over E1 / `+5.11%` over E2) and `+8.98%` higher SSIM than E2 without fine-tuning.
+* **Highest Structural & Boundary Fidelity:** E4 achieves the best RGB SSIM (`0.2347`), Grayscale SSIM (`0.2770`), and Edge F1 (`0.2450`, `+21.54%` over E3 and `+4.86%` over E1) on LLVIP, with only **+2.10%** parameter overhead.
+* **Strong Zero-Shot Generalization:** On unseen KAIST sensors, E4 delivers the highest RGB PSNR (`13.4954 dB`, `+4.00%` over E1 / `+4.65%` over E2) and `+8.78%` higher RGB SSIM than E2 without fine-tuning.
 
 ---
 

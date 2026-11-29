@@ -27,7 +27,7 @@ from models import UNetGenerator
 from gated_models import GatedUNetGenerator
 
 
-def compute_edge_f1(pred_gray: np.ndarray, gt_gray: np.ndarray) -> float:
+def compute_edge_metrics(pred_gray: np.ndarray, gt_gray: np.ndarray):
     def get_binary_edges(img):
         blurred = cv2.GaussianBlur(img, (3, 3), 0)
         edges = cv2.Canny(blurred, 50, 150)
@@ -42,9 +42,44 @@ def compute_edge_f1(pred_gray: np.ndarray, gt_gray: np.ndarray) -> float:
     fp = int((p_e & ~g_e).sum())
     fn = int((~p_e & g_e).sum())
 
-    prec = tp / (tp + fp + 1e-8)
-    rec = tp / (tp + fn + 1e-8)
-    return float(2.0 * prec * rec / (prec + rec + 1e-8))
+    prec = float(tp / (tp + fp + 1e-8))
+    rec = float(tp / (tp + fn + 1e-8))
+    f1 = float(2.0 * prec * rec / (prec + rec + 1e-8))
+    return prec, rec, f1
+
+
+def compute_edge_f1(pred_gray: np.ndarray, gt_gray: np.ndarray) -> float:
+    return compute_edge_metrics(pred_gray, gt_gray)[2]
+
+
+def compute_image_metrics(pred_bgr: np.ndarray, gt_bgr: np.ndarray) -> dict:
+    pred_rgb = cv2.cvtColor(pred_bgr, cv2.COLOR_BGR2RGB)
+    gt_rgb = cv2.cvtColor(gt_bgr, cv2.COLOR_BGR2RGB)
+    pred_gray = cv2.cvtColor(pred_bgr, cv2.COLOR_BGR2GRAY)
+    gt_gray = cv2.cvtColor(gt_bgr, cv2.COLOR_BGR2GRAY)
+
+    # Grayscale metrics (preserved for backward compatibility)
+    mse_gray = np.mean((pred_gray.astype(np.float64) - gt_gray.astype(np.float64)) ** 2)
+    gray_psnr = 100.0 if mse_gray == 0 else float(10.0 * np.log10(255.0 ** 2 / mse_gray))
+    gray_ssim = float(ssim_fn(pred_gray, gt_gray, data_range=255))
+
+    # RGB metrics
+    mse_rgb = np.mean((pred_rgb.astype(np.float64) - gt_rgb.astype(np.float64)) ** 2)
+    rgb_psnr = 100.0 if mse_rgb == 0 else float(10.0 * np.log10(255.0 ** 2 / mse_rgb))
+    rgb_ssim = float(ssim_fn(pred_rgb, gt_rgb, channel_axis=2, data_range=255))
+
+    # Edge metrics
+    edge_prec, edge_rec, edge_f1 = compute_edge_metrics(pred_gray, gt_gray)
+
+    return {
+        "psnr": gray_psnr,
+        "ssim": gray_ssim,
+        "rgb_psnr": rgb_psnr,
+        "rgb_ssim": rgb_ssim,
+        "edge_precision": edge_prec,
+        "edge_recall": edge_rec,
+        "edge_f1": edge_f1,
+    }
 
 
 def tensor_to_bgr(t: torch.Tensor) -> np.ndarray:
@@ -70,8 +105,10 @@ def load_model(exp_id: str, ckpt_path: str, device: torch.device):
     return model
 
 
-def evaluate_single_model(model, test_ds, device, batch_size=16, warmup=50):
-    psnr_list, ssim_list, f1_list = [], [], []
+def evaluate_single_model(model, test_ds, device, exp_id="", batch_size=16, warmup=50):
+    metric_keys = ["psnr", "ssim", "rgb_psnr", "rgb_ssim", "edge_precision", "edge_recall", "edge_f1"]
+    accum = {k: [] for k in metric_keys}
+    per_image_rows = []
 
     # Benchmark single-image latency (batch size 1)
     latencies = []
@@ -100,6 +137,7 @@ def evaluate_single_model(model, test_ds, device, batch_size=16, warmup=50):
             ir_t = batch["ir"].to(device)
             edge_t = batch["edge"].to(device)
             vis_t = batch["vis"]
+            filenames = batch["filename"]
             inp = torch.cat([ir_t, edge_t], dim=1)
 
             preds = model(inp).cpu()
@@ -107,32 +145,30 @@ def evaluate_single_model(model, test_ds, device, batch_size=16, warmup=50):
             for b in range(preds.shape[0]):
                 pred_bgr = tensor_to_bgr(preds[b])
                 gt_bgr = tensor_to_bgr(vis_t[b])
-
-                pred_gray = cv2.cvtColor(pred_bgr, cv2.COLOR_BGR2GRAY)
-                gt_gray = cv2.cvtColor(gt_bgr, cv2.COLOR_BGR2GRAY)
-
-                # PSNR
-                mse = np.mean((pred_gray.astype(np.float64) - gt_gray.astype(np.float64)) ** 2)
-                psnr_v = 100.0 if mse == 0 else 10.0 * np.log10(255.0 ** 2 / mse)
-                # SSIM
-                ssim_v = float(ssim_fn(pred_gray, gt_gray, data_range=255))
-                # Edge F1
-                f1_v = compute_edge_f1(pred_gray, gt_gray)
-
-                psnr_list.append(psnr_v)
-                ssim_list.append(ssim_v)
-                f1_list.append(f1_v)
+                m = compute_image_metrics(pred_bgr, gt_bgr)
+                for k in metric_keys:
+                    accum[k].append(m[k])
+                per_image_rows.append({
+                    "experiment": exp_id,
+                    "filename": filenames[b],
+                    **{k: round(m[k], 6) for k in metric_keys},
+                })
                 total_samples += 1
 
             if (batch_idx + 1) % 25 == 0 or total_samples >= len(test_ds):
-                print(f"    Evaluated {total_samples}/{len(test_ds)} images | PSNR: {np.mean(psnr_list):.4f} dB | SSIM: {np.mean(ssim_list):.4f} | Edge F1: {np.mean(f1_list):.4f}", flush=True)
+                print(
+                    f"    Evaluated {total_samples}/{len(test_ds)} images | "
+                    f"RGB PSNR: {np.mean(accum['rgb_psnr']):.4f} | RGB SSIM: {np.mean(accum['rgb_ssim']):.4f} | "
+                    f"Gray PSNR: {np.mean(accum['psnr']):.4f} | Gray SSIM: {np.mean(accum['ssim']):.4f} | "
+                    f"Edge F1: {np.mean(accum['edge_f1']):.4f}",
+                    flush=True,
+                )
 
-    return {
-        "psnr": float(np.mean(psnr_list)),
-        "ssim": float(np.mean(ssim_list)),
-        "edge_f1": float(np.mean(f1_list)),
-        "latency_ms": float(np.mean(latencies)),
-    }
+    avg_lat = float(np.mean(latencies))
+    summary = {k: float(np.mean(accum[k])) for k in metric_keys}
+    summary["latency_ms"] = avg_lat
+    summary["fps"] = float(1000.0 / avg_lat) if avg_lat > 0 else 0.0
+    return summary, per_image_rows
 
 
 def main():
@@ -160,6 +196,7 @@ def main():
 
     results = {}
     loaded_models = {}
+    all_per_image = []
 
     for exp in experiments:
         exp_id = exp["id"]
@@ -173,20 +210,28 @@ def main():
         loaded_models[exp_id] = model
         params_m = sum(p.numel() for p in model.parameters()) / 1e6
 
-        metrics = evaluate_single_model(model, test_ds, device)
+        metrics, per_img_rows = evaluate_single_model(model, test_ds, device, exp_id=exp_id)
         metrics["params_m"] = round(params_m, 2)
         results[exp_id] = metrics
+        all_per_image.extend(per_img_rows)
 
-        print(f"  PSNR: {metrics['psnr']:.4f} dB | SSIM: {metrics['ssim']:.4f} | "
-              f"Edge F1: {metrics['edge_f1']:.4f} | Latency: {metrics['latency_ms']:.2f} ms | Params: {metrics['params_m']} M", flush=True)
+        print(
+            f"  RGB PSNR: {metrics['rgb_psnr']:.4f} dB | RGB SSIM: {metrics['rgb_ssim']:.4f} | "
+            f"Gray PSNR: {metrics['psnr']:.4f} dB | Gray SSIM: {metrics['ssim']:.4f} | "
+            f"Edge P/R/F1: {metrics['edge_precision']:.4f}/{metrics['edge_recall']:.4f}/{metrics['edge_f1']:.4f} | "
+            f"Latency: {metrics['latency_ms']:.2f} ms ({metrics['fps']:.1f} FPS) | Params: {metrics['params_m']} M",
+            flush=True,
+        )
 
-    # Save visual comparison panels
+    # Save visual comparison panels (spread across test set for representative scenes)
     if args.save_visuals and len(loaded_models) > 0:
         vis_dir = Path("results/visual_comparisons")
         vis_dir.mkdir(parents=True, exist_ok=True)
         print(f"\nGenerating {args.num_visuals} visual comparison panels -> {vis_dir}")
 
-        for idx in range(min(args.num_visuals, len(test_ds))):
+        step = max(1, len(test_ds) // max(1, args.num_visuals))
+        indices = [i * step for i in range(min(args.num_visuals, len(test_ds)))]
+        for idx in indices:
             sample = test_ds[idx]
             stem = sample["filename"]
             ir_t = sample["ir"].unsqueeze(0).to(device)
@@ -221,20 +266,37 @@ def main():
             grid = np.vstack([header_bar, images_row])
             cv2.imwrite(str(vis_dir / f"{stem}_comparison.jpg"), grid)
 
+    # Save Per-Image CSV
+    if all_per_image:
+        out_csv = Path("results/llvip_per_image_metrics.csv")
+        out_csv.parent.mkdir(parents=True, exist_ok=True)
+        with open(out_csv, "w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=all_per_image[0].keys())
+            writer.writeheader()
+            writer.writerows(all_per_image)
+        print(f"Saved per-image LLVIP metrics -> {out_csv}")
+
     # Save Summary Table
     out_json = Path("results/llvip_evaluation_summary.json")
     out_json.parent.mkdir(parents=True, exist_ok=True)
     with open(out_json, "w", encoding="utf-8") as f:
         json.dump(results, f, indent=2)
 
-    print("\n" + "=" * 70)
-    print("Table 1: LLVIP Test Results Summary")
-    print("=" * 70)
-    print(f"{'Model':<8} | {'PSNR (dB) ↑':<12} | {'SSIM ↑':<10} | {'Edge F1 ↑':<10} | {'Latency (ms) ↓':<15} | {'Params (M)':<10}")
-    print("-" * 75)
+    print("\n" + "=" * 115)
+    print("Table 1: LLVIP Test Results Summary (RGB + Grayscale + Edge)")
+    print("=" * 115)
+    print(
+        f"{'Model':<6} | {'RGB PSNR':<9} | {'RGB SSIM':<9} | {'Gray PSNR':<10} | {'Gray SSIM':<10} | "
+        f"{'Edge P':<8} | {'Edge R':<8} | {'Edge F1':<8} | {'Lat(ms)':<8} | {'FPS':<6} | {'Params(M)':<9}"
+    )
+    print("-" * 115)
     for exp_id, m in results.items():
-        print(f"{exp_id:<8} | {m['psnr']:<12.4f} | {m['ssim']:<10.4f} | {m['edge_f1']:<10.4f} | {m['latency_ms']:<15.2f} | {m['params_m']:<10.2f}")
-    print("=" * 70)
+        print(
+            f"{exp_id:<6} | {m['rgb_psnr']:<9.4f} | {m['rgb_ssim']:<9.4f} | {m['psnr']:<10.4f} | {m['ssim']:<10.4f} | "
+            f"{m['edge_precision']:<8.4f} | {m['edge_recall']:<8.4f} | {m['edge_f1']:<8.4f} | "
+            f"{m['latency_ms']:<8.2f} | {m['fps']:<6.1f} | {m['params_m']:<9.2f}"
+        )
+    print("=" * 115)
 
 
 if __name__ == "__main__":
